@@ -13,7 +13,11 @@ require_command() {
   fi
 }
 
-require_command nm
+NM_BIN="$(xcrun -f nm 2>/dev/null || command -v nm || true)"
+if [[ -z "${NM_BIN}" ]]; then
+  echo "Missing required command: nm"
+  exit 1
+fi
 
 TARGET_PATH="$1"
 
@@ -51,7 +55,7 @@ verify_lib() {
   local lib_path="$1"
   local symbol_table
 
-  if ! symbol_table="$(nm -g "${lib_path}" 2>/dev/null)"; then
+  if ! symbol_table="$("${NM_BIN}" -g "${lib_path}")"; then
     echo "Failed to inspect symbols for: ${lib_path}"
     return 1
   fi
