@@ -25,7 +25,7 @@ jobs:
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '26.3'  # 上游 CI 用的版本；26.6 并发检查会把原仓库 Widget 代码报 Sendable 错误
 
       - name: Show Xcode version
         run: xcodebuild -version
