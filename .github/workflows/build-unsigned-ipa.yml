@@ -6,6 +6,10 @@ name: Build Unsigned IPA (No-CA Mode)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - feat/no-ca-mitmcat-mode
 
 jobs:
   build-unsigned-ipa:
