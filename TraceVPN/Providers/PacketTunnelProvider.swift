@@ -140,6 +140,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     let transparentMITMPorts: Set<UInt16> = [80, 443]
     var currentCaptureMode: CaptureMode = .proxyOnly
 
+    // MARK: - No-CA (MitmCat) Engine
+
+    /// Port the embedded MitmCat Go engine listens on in no-CA mode.
+    /// Distinct from `proxyPort` so the NIOSSL MITM server can stay bound
+    /// while switching modes at runtime.
+    let noCAProxyPort: UInt16 = 11451
+    let noCAEngine: NoCAEngineController
+    let noCACaptureBridge: NoCACaptureBridge
+    /// Upstream configuration the running engine was started with, used to
+    /// detect changes on capture-config refresh.
+    var appliedNoCAUpstreamURL = ""
+    var appliedNoCADirectSuffixes: [String] = []
+
+    override init() {
+        let engine = NoCAEngineController()
+        self.noCAEngine = engine
+        self.noCACaptureBridge = NoCACaptureBridge(engine: engine)
+        super.init()
+    }
+
     var tunnelProviderEnvironment: TunnelProviderEnvironment {
         TunnelProviderEnvironment(
             proxy: .init(host: proxyHost, port: proxyPort),
@@ -254,18 +274,38 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             msg: "enabled=\(samplingConfig.enabled) rate=\(samplingConfig.sampleRate) strategy=\(samplingConfig.strategy.rawValue)"
         )
 
-        await preloadRootCertificate()
+        if captureConfig.captureMode.usesNoCAEngine {
+            // No-CA mode: the MitmCat engine terminates TLS itself, so the
+            // root CA preload and the NIOSSL MITM server are skipped.
+            do {
+                VPNLog.proxy.info("event=vpn.no_ca_engine_start_begin port=\(self.noCAProxyPort)")
+                try startNoCAEngine(using: captureConfig)
+                await applyProxyIngressMode(using: runtimeConfiguration)
+                VPNLog.proxy.info("event=vpn.no_ca_engine_start outcome=success port=\(self.noCAProxyPort)")
+            } catch {
+                VPNLog.proxy.error(
+                    "event=vpn.no_ca_engine_start outcome=failure port=\(self.noCAProxyPort) error=\(String(describing: error), privacy: .public)"
+                )
+                await runtimeState.appendEventLog(
+                    type: "no_ca_engine",
+                    msg: "outcome=start_failure error=\(error.localizedDescription)"
+                )
+                throw error
+            }
+        } else {
+            await preloadRootCertificate()
 
-        do {
-            VPNLog.proxy.info("event=vpn.proxy_start_begin port=\(self.proxyPort)")
-            try await startProxyServer(using: runtimeConfiguration)
-            await applyProxyIngressMode(using: runtimeConfiguration)
-            VPNLog.proxy.info("event=vpn.proxy_start outcome=success port=\(self.proxyPort)")
-        } catch {
-            VPNLog.proxy.error(
-                "event=vpn.proxy_start outcome=failure port=\(self.proxyPort) error=\(String(describing: error), privacy: .public)"
-            )
-            throw error
+            do {
+                VPNLog.proxy.info("event=vpn.proxy_start_begin port=\(self.proxyPort)")
+                try await startProxyServer(using: runtimeConfiguration)
+                await applyProxyIngressMode(using: runtimeConfiguration)
+                VPNLog.proxy.info("event=vpn.proxy_start outcome=success port=\(self.proxyPort)")
+            } catch {
+                VPNLog.proxy.error(
+                    "event=vpn.proxy_start outcome=failure port=\(self.proxyPort) error=\(String(describing: error), privacy: .public)"
+                )
+                throw error
+            }
         }
 
         do {
@@ -278,6 +318,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 "event=vpn.network_settings outcome=failure error=\(String(describing: error), privacy: .public)"
             )
             await runtimeState.stopProxyServer()
+            stopNoCAEngine()
             throw error
         }
 
@@ -407,6 +448,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 )
                 await self.runtimeState.stopPacketFlow()
                 await self.runtimeState.stopProxyServer()
+                self.stopNoCAEngine()
                 await self.runtimeState.closeEventLog()
                 self.eventLogQueue.sync {
                     self.eventLogWriter = nil
@@ -430,6 +472,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     /// Called when the system is about to terminate the extension.
     override func cancelTunnelWithError(_ error: Error?) {
+        // Synchronous final drain + engine stop: the system may terminate
+        // the extension as soon as this callback returns, so this cannot be
+        // deferred to the async cleanup tasks below. Idempotent.
+        stopNoCAEngine()
         let uptime = Date().timeIntervalSince(extensionStartTime)
         let mem = Self.currentMemorySnapshot()
         if let error {

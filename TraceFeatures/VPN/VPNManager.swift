@@ -243,7 +243,7 @@ public final class VPNManager: ObservableObject, VPNManaging {
 
     private func desiredRoutingDefaults(for mode: CaptureMode) -> ProtocolRoutingDefaults {
         switch mode {
-        case .proxyOnly:
+        case .proxyOnly, .noCAProxy:
             ProtocolRoutingDefaults(
                 includeAllNetworks: false,
                 excludeLocalNetworks: false,
@@ -344,6 +344,8 @@ public final class VPNManager: ObservableObject, VPNManaging {
             "full_tunnel"
         case .fullTunnelDualMITM:
             "full_tunnel_dual_mitm"
+        case .noCAProxy:
+            "no_ca_proxy"
         }
     }
 

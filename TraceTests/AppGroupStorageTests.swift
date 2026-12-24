@@ -1074,6 +1074,29 @@ final class AppGroupStorageTests: XCTestCase {
         XCTAssertFalse(CaptureMode.proxyOnly.enablesTCPTransparentMITM)
         XCTAssertFalse(CaptureMode.fullTunnel.enablesTCPTransparentMITM)
         XCTAssertTrue(CaptureMode.fullTunnelDualMITM.enablesTCPTransparentMITM)
+        XCTAssertFalse(CaptureMode.noCAProxy.enablesTCPTransparentMITM)
+
+        XCTAssertFalse(CaptureMode.noCAProxy.usesPacketTunnelRouting)
+        XCTAssertTrue(CaptureMode.noCAProxy.usesSystemHTTPProxy)
+        XCTAssertFalse(CaptureMode.noCAProxy.supportsCustomSocksServer)
+        XCTAssertTrue(CaptureMode.noCAProxy.usesNoCAEngine)
+        XCTAssertFalse(CaptureMode.proxyOnly.usesNoCAEngine)
+        XCTAssertFalse(CaptureMode.fullTunnel.usesNoCAEngine)
+        XCTAssertFalse(CaptureMode.fullTunnelDualMITM.usesNoCAEngine)
+    }
+
+    func testNoCAConfigurationDefaultsAndNormalization() throws {
+        // Configurations saved before the no-CA fields existed must still decode.
+        let legacy = try JSONDecoder().decode(CaptureConfiguration.self, from: Data("{}".utf8))
+        XCTAssertEqual(legacy.noCAUpstreamURL, "")
+        XCTAssertEqual(legacy.noCADirectSuffixes, [])
+
+        var config = CaptureConfiguration.default
+        config.noCAUpstreamURL = "  socks5://user:pass@proxy.example.com:1080  "
+        config.noCADirectSuffixes = [" .Example.COM ", "*.example.com", "api.Example.com", "", "example.com"]
+        let normalized = config.normalized()
+        XCTAssertEqual(normalized.noCAUpstreamURL, "socks5://user:pass@proxy.example.com:1080")
+        XCTAssertEqual(normalized.noCADirectSuffixes, ["example.com", "api.example.com"])
     }
 
     // MARK: - StorageError Tests

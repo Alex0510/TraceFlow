@@ -507,7 +507,10 @@ let packageTargets: [Target] = quicheBinaryTargets + [
     .target(
         name: "TraceVPNKit",
         dependencies: traceVPNDependencies,
-        path: "TraceVPN"
+        path: "TraceVPN",
+        // Xcode-only bridging header for the MitmCat Go engine; SwiftPM
+        // builds use the stub in NoCAEngineController.swift instead.
+        exclude: ["TraceVPN-Bridging-Header.h"]
     ),
 
     // Widget Extension

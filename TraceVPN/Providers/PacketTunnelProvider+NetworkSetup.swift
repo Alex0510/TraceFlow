@@ -70,6 +70,8 @@ extension PacketTunnelProvider {
             "full_tunnel"
         case .fullTunnelDualMITM:
             "full_tunnel_dual_mitm"
+        case .noCAProxy:
+            "no_ca_proxy"
         }
     }
 
@@ -77,7 +79,7 @@ extension PacketTunnelProvider {
         let networkSettings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: tunnelRemoteAddress)
 
         switch config.captureMode {
-        case .proxyOnly:
+        case .proxyOnly, .noCAProxy:
             networkSettings.dnsSettings = nil
             VPNLog.config.debug("event=vpn.dns_config mode=system_default")
 
@@ -131,11 +133,14 @@ extension PacketTunnelProvider {
         }
 
         if config.captureMode.usesSystemHTTPProxy {
+            // No-CA mode points the system proxy at the MitmCat engine;
+            // every other proxy mode uses the NIOSSL MITM server.
+            let effectiveProxyPort = config.captureMode.usesNoCAEngine ? noCAProxyPort : proxyPort
             let proxy = NEProxySettings()
             proxy.httpEnabled = true
             proxy.httpsEnabled = true
-            proxy.httpServer = NEProxyServer(address: proxyHost, port: Int(proxyPort))
-            proxy.httpsServer = NEProxyServer(address: proxyHost, port: Int(proxyPort))
+            proxy.httpServer = NEProxyServer(address: proxyHost, port: Int(effectiveProxyPort))
+            proxy.httpsServer = NEProxyServer(address: proxyHost, port: Int(effectiveProxyPort))
             proxy.excludeSimpleHostnames = false
             proxy.matchDomains = [""]
             proxy.exceptionList = [
@@ -349,5 +354,43 @@ extension PacketTunnelProvider {
             VPNLog.proxy.error("event=vpn.proxy_server_start_failed outcome=failure port=\(self.proxyPort) error=\(String(describing: error), privacy: .public)")
             throw error
         }
+    }
+
+    // MARK: - No-CA (MitmCat) Engine
+
+    /// Starts the MitmCat engine with the no-CA fields from `config` and
+    /// begins bridging its captures into the App Group store.
+    ///
+    /// Any previous engine instance is drained and stopped first, so this is
+    /// also the restart path for upstream configuration changes.
+    func startNoCAEngine(using config: CaptureConfiguration) throws {
+        stopNoCAEngine()
+
+        let logPath = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("mitmcat-go.log")
+        try noCAEngine.start(
+            port: noCAProxyPort,
+            upstreamURL: config.noCAUpstreamURL,
+            directSuffixes: config.noCADirectSuffixes,
+            logPath: logPath
+        )
+        // Drop anything buffered by a previous session before the bridge
+        // starts polling from cursor 0, so old captures are not re-saved.
+        noCAEngine.clearCaptures()
+        noCACaptureBridge.start()
+        appliedNoCAUpstreamURL = config.noCAUpstreamURL
+        appliedNoCADirectSuffixes = config.noCADirectSuffixes
+        VPNLog.proxy.info(
+            "event=vpn.no_ca_engine_started port=\(self.noCAProxyPort) upstream_configured=\(!config.noCAUpstreamURL.isEmpty) direct_suffixes=\(config.noCADirectSuffixes.count)"
+        )
+    }
+
+    /// Drains pending captures, then stops the bridge and the engine.
+    /// Idempotent; safe when the engine was never started.
+    func stopNoCAEngine() {
+        noCACaptureBridge.stop()
+        noCAEngine.stop()
+        appliedNoCAUpstreamURL = ""
+        appliedNoCADirectSuffixes = []
     }
 }

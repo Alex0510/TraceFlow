@@ -26,9 +26,49 @@ struct CaptureSettingsView: View {
                     Text("Proxy Only").tag(CaptureMode.proxyOnly)
                     Text("Full Tunnel").tag(CaptureMode.fullTunnel)
                     Text("Dual MITM").tag(CaptureMode.fullTunnelDualMITM)
+                    Text("No-CA Proxy").tag(CaptureMode.noCAProxy)
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .accessibilityLabel("Capture mode")
+            }
+
+            if config.captureMode.usesNoCAEngine {
+                Section("No-CA Upstream Proxy (Optional)") {
+                    TextField("socks5://user:pass@host:port", text: $config.noCAUpstreamURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .accessibilityLabel("No-CA upstream proxy URL")
+
+                    Text("Leave empty to egress directly. Supported forms: socks5://user:pass@host:port and http://host:port. Changes restart the no-CA engine when the VPN is connected.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                DomainListEditor(
+                    title: "Direct Domains",
+                    items: $config.noCADirectSuffixes,
+                    addLabel: "Add Domain",
+                    placeholder: "example.com",
+                    helperText: "Hosts ending in these suffixes bypass the upstream proxy and are dialed directly.",
+                    emptyText: "No direct domains",
+                    validate: validateDirectSuffix,
+                    normalize: normalizeDirectSuffix
+                )
+
+                Section("About No-CA Proxy") {
+                    Label {
+                        Text("Decrypts HTTPS without installing Trace's root CA, by embedding the MitmCat engine in the VPN extension.")
+                    } icon: {
+                        Image(systemName: "lock.open.fill")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    Text("HTTP/1.1 only: no HTTP/2, QUIC, WebSocket capture, or rewrite rules. Apps with certificate pinning or their own TLS stack are passed through undecrypted. This mode relies on an iOS TLS validation flaw and stops working on iOS 27.3.1 and later. It cannot run at the same time as Surge or another VPN; route traffic through the upstream proxy instead.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if config.captureMode.usesPacketTunnelRouting {
@@ -122,6 +162,8 @@ struct CaptureSettingsView: View {
         .onChangeCompat(of: config.fullTunnelIPv6Enabled) { scheduleSave(showErrors: false) }
         .onChangeCompat(of: config.fullTunnelUDPForwardingMode) { scheduleSave(showErrors: false) }
         .onChangeCompat(of: config.fullTunnelHybridTCPMITMEnabled) { scheduleSave(showErrors: false) }
+        .onChangeCompat(of: config.noCAUpstreamURL) { scheduleSave(showErrors: false) }
+        .onChangeCompat(of: config.noCADirectSuffixes) { scheduleSave(showErrors: false) }
         .onDisappear {
             saveTask?.cancel()
             saveTask = nil
@@ -183,6 +225,9 @@ struct CaptureSettingsView: View {
             }
         }
 
+        updated.noCAUpstreamURL = updated.noCAUpstreamURL
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
         isSaving = true
         do {
             try AppGroupStorage.shared.saveConfiguration(updated)
@@ -207,6 +252,25 @@ struct CaptureSettingsView: View {
                 isSaving = false
             }
         }
+    }
+
+    private func normalizeDirectSuffix(_ value: String) -> String {
+        var suffix = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if suffix.hasPrefix("*.") {
+            suffix = String(suffix.dropFirst(2))
+        }
+        while suffix.hasPrefix(".") {
+            suffix = String(suffix.dropFirst())
+        }
+        return suffix
+    }
+
+    private func validateDirectSuffix(_ value: String) -> String? {
+        guard !value.isEmpty else { return "Domain cannot be empty" }
+        guard !value.contains("://"), !value.contains("/"), !value.contains(" ") else {
+            return "Enter a domain suffix such as example.com"
+        }
+        return nil
     }
 
     private func validateDNSServer(_ value: String) -> String? {

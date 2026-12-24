@@ -122,6 +122,17 @@ extension PacketTunnelProvider {
                 eventSink: reconfigEventSink
             ) { [weak self] plan in
                 guard let self else { throw PacketTunnelProviderError.providerUnavailable }
+                // Reconcile the no-CA engine before repointing the system
+                // proxy, so settings are only applied once the target
+                // listener is up. A start failure aborts the
+                // reconfiguration (event log + rollback); when entering
+                // no-CA mode that leaves the previous, working settings
+                // in place.
+                try await self.reconcileNoCAEngine(
+                    previousMode: previousCaptureMode,
+                    config: config,
+                    runtimeConfiguration: runtimeConfiguration
+                )
                 await self.runtimeState.appendEventLog(
                     type: "reconfig_step",
                     msg: "id=\(plan.id) step=network_settings"
@@ -155,6 +166,57 @@ extension PacketTunnelProvider {
             VPNLog.tunnel.error(
                 "event=vpn.capture_mode_refresh outcome=failure mode=\(config.captureMode.rawValue) error=\(error.localizedDescription, privacy: .public)"
             )
+        }
+    }
+
+    /// Starts, restarts, or stops the MitmCat engine to match a refreshed
+    /// capture configuration.
+    ///
+    /// - Entering no-CA mode, changing its upstream/direct-suffix settings,
+    ///   or finding the engine stopped (re)starts it.
+    /// - Leaving no-CA mode stops it and, if the tunnel originally started
+    ///   in no-CA mode (so the NIOSSL MITM server was never started), starts
+    ///   that server before the system proxy is repointed at it.
+    /// - Refreshes that touch neither the mode nor the no-CA fields are a
+    ///   no-op, so unrelated settings saves do not restart the engine.
+    func reconcileNoCAEngine(
+        previousMode: CaptureMode,
+        config: CaptureConfiguration,
+        runtimeConfiguration: TunnelProviderConfiguration
+    ) async throws {
+        let wasNoCA = previousMode.usesNoCAEngine
+        let isNoCA = config.captureMode.usesNoCAEngine
+        let noCAConfigChanged = appliedNoCAUpstreamURL != config.noCAUpstreamURL
+            || appliedNoCADirectSuffixes != config.noCADirectSuffixes
+
+        if isNoCA {
+            guard !wasNoCA || noCAConfigChanged || !noCAEngine.isRunning else {
+                return
+            }
+            do {
+                try startNoCAEngine(using: config)
+                await runtimeState.appendEventLog(
+                    type: "no_ca_engine",
+                    msg: "outcome=started port=\(noCAProxyPort) upstream_configured=\(!config.noCAUpstreamURL.isEmpty) direct_suffixes=\(config.noCADirectSuffixes.count)"
+                )
+            } catch {
+                await runtimeState.appendEventLog(
+                    type: "no_ca_engine",
+                    msg: "outcome=start_failure error=\(error.localizedDescription)"
+                )
+                throw error
+            }
+        } else if wasNoCA || noCAEngine.isRunning {
+            stopNoCAEngine()
+            await runtimeState.appendEventLog(
+                type: "no_ca_engine",
+                msg: "outcome=stopped reason=mode_change to=\(config.captureMode.rawValue)"
+            )
+            let snapshot = await runtimeState.heartbeatSnapshot(invocationID: nil)
+            if !snapshot.proxyRunning {
+                await preloadRootCertificate()
+                try await startProxyServer(using: runtimeConfiguration)
+            }
         }
     }
 

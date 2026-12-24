@@ -9,10 +9,14 @@ public enum CaptureMode: String, Codable, Sendable {
     case proxyOnly
     case fullTunnel
     case fullTunnelDualMITM
+    /// Proxy-only shape (system HTTP proxy, no packet routing) backed by the
+    /// embedded MitmCat Go engine instead of the NIOSSL MITM server, so HTTPS
+    /// is decrypted without installing Trace's root CA. See Docs/no-ca-mode.md.
+    case noCAProxy
 
     public var usesPacketTunnelRouting: Bool {
         switch self {
-        case .proxyOnly:
+        case .proxyOnly, .noCAProxy:
             false
         case .fullTunnel, .fullTunnelDualMITM:
             true
@@ -21,7 +25,7 @@ public enum CaptureMode: String, Codable, Sendable {
 
     public var usesSystemHTTPProxy: Bool {
         switch self {
-        case .proxyOnly, .fullTunnel:
+        case .proxyOnly, .fullTunnel, .noCAProxy:
             true
         case .fullTunnelDualMITM:
             false
@@ -34,6 +38,12 @@ public enum CaptureMode: String, Codable, Sendable {
 
     public var enablesTCPTransparentMITM: Bool {
         self == .fullTunnelDualMITM
+    }
+
+    /// Whether this mode runs the embedded MitmCat Go engine (no-CA MITM)
+    /// instead of Trace's NIOSSL MITM proxy server.
+    public var usesNoCAEngine: Bool {
+        self == .noCAProxy
     }
 }
 
@@ -75,6 +85,13 @@ public struct CaptureConfiguration: Codable, Sendable {
     public var quicNoProgressMinClientDatagrams: Int
     public var quicAuthorityRetryAttempts: Int
     public var quicCertMaterialCacheTTLSeconds: Int
+    /// No-CA mode only: optional upstream proxy URL the MitmCat engine dials
+    /// through, e.g. `socks5://user:pass@host:port` or `http://host:port`.
+    /// Empty means the engine egresses directly.
+    public var noCAUpstreamURL: String
+    /// No-CA mode only: host suffixes that bypass the upstream proxy and are
+    /// dialed directly by the MitmCat engine.
+    public var noCADirectSuffixes: [String]
 
     public static let `default` = {
         let captureDefaults = CaptureOptions.default
@@ -103,7 +120,9 @@ public struct CaptureConfiguration: Codable, Sendable {
             quicNoProgressAbsoluteMs: 20000,
             quicNoProgressMinClientDatagrams: 6,
             quicAuthorityRetryAttempts: 1,
-            quicCertMaterialCacheTTLSeconds: 1800
+            quicCertMaterialCacheTTLSeconds: 1800,
+            noCAUpstreamURL: "",
+            noCADirectSuffixes: []
         )
     }()
 
@@ -132,6 +151,8 @@ public struct CaptureConfiguration: Codable, Sendable {
         case quicNoProgressMinClientDatagrams
         case quicAuthorityRetryAttempts
         case quicCertMaterialCacheTTLSeconds
+        case noCAUpstreamURL
+        case noCADirectSuffixes
     }
 
     public init(
@@ -158,7 +179,9 @@ public struct CaptureConfiguration: Codable, Sendable {
         quicNoProgressAbsoluteMs: Int = 20000,
         quicNoProgressMinClientDatagrams: Int = 6,
         quicAuthorityRetryAttempts: Int = 1,
-        quicCertMaterialCacheTTLSeconds: Int = 1800
+        quicCertMaterialCacheTTLSeconds: Int = 1800,
+        noCAUpstreamURL: String = "",
+        noCADirectSuffixes: [String] = []
     ) {
         self.isEnabled = isEnabled
         self.filterMode = filterMode
@@ -184,6 +207,8 @@ public struct CaptureConfiguration: Codable, Sendable {
         self.quicNoProgressMinClientDatagrams = quicNoProgressMinClientDatagrams
         self.quicAuthorityRetryAttempts = quicAuthorityRetryAttempts
         self.quicCertMaterialCacheTTLSeconds = quicCertMaterialCacheTTLSeconds
+        self.noCAUpstreamURL = noCAUpstreamURL
+        self.noCADirectSuffixes = noCADirectSuffixes
     }
 
     public init(from decoder: Decoder) throws {
@@ -231,6 +256,10 @@ public struct CaptureConfiguration: Codable, Sendable {
             ?? defaults.quicAuthorityRetryAttempts
         quicCertMaterialCacheTTLSeconds = try container.decodeIfPresent(Int.self, forKey: .quicCertMaterialCacheTTLSeconds)
             ?? defaults.quicCertMaterialCacheTTLSeconds
+        noCAUpstreamURL = try container.decodeIfPresent(String.self, forKey: .noCAUpstreamURL)
+            ?? defaults.noCAUpstreamURL
+        noCADirectSuffixes = try container.decodeIfPresent([String].self, forKey: .noCADirectSuffixes)
+            ?? defaults.noCADirectSuffixes
         self = normalized()
     }
 
@@ -261,6 +290,8 @@ public struct CaptureConfiguration: Codable, Sendable {
         try container.encode(normalized.quicNoProgressMinClientDatagrams, forKey: .quicNoProgressMinClientDatagrams)
         try container.encode(normalized.quicAuthorityRetryAttempts, forKey: .quicAuthorityRetryAttempts)
         try container.encode(normalized.quicCertMaterialCacheTTLSeconds, forKey: .quicCertMaterialCacheTTLSeconds)
+        try container.encode(normalized.noCAUpstreamURL, forKey: .noCAUpstreamURL)
+        try container.encode(normalized.noCADirectSuffixes, forKey: .noCADirectSuffixes)
     }
 
     public func normalized() -> CaptureConfiguration {
@@ -286,9 +317,33 @@ public struct CaptureConfiguration: Codable, Sendable {
         quicAuthorityRetryAttempts = max(0, min(2, quicAuthorityRetryAttempts))
         quicCertMaterialCacheTTLSeconds = max(60, min(86400, quicCertMaterialCacheTTLSeconds))
 
+        noCAUpstreamURL = noCAUpstreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        noCADirectSuffixes = Self.normalizedDirectSuffixes(noCADirectSuffixes)
+
         if captureMode.usesPacketTunnelRouting, fullTunnelDNSServers.isEmpty {
             fullTunnelDNSServers = Self.defaultFullTunnelDNSServers
         }
+    }
+
+    /// Lowercases host suffixes and strips leading `*.`/`.` so entries can be
+    /// compared against request hosts by suffix match.
+    private static func normalizedDirectSuffixes(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        var normalized: [String] = []
+        for value in values {
+            var suffix = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if suffix.hasPrefix("*.") {
+                suffix = String(suffix.dropFirst(2))
+            }
+            while suffix.hasPrefix(".") {
+                suffix = String(suffix.dropFirst())
+            }
+            guard !suffix.isEmpty else { continue }
+            if seen.insert(suffix).inserted {
+                normalized.append(suffix)
+            }
+        }
+        return normalized
     }
 
     private static func normalizedStringList(_ values: [String]) -> [String] {

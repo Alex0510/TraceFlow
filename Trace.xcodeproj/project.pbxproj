@@ -142,6 +142,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+				TraceVPN-Bridging-Header.h,
 			);
 			target = 5FCEECD82F02AE4500D3CD59 /* TraceVPN */;
 		};
@@ -474,6 +475,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 5FCEECE62F02AE4600D3CD59 /* Build configuration list for PBXNativeTarget "TraceVPN" */;
 			buildPhases = (
+				5FCA0CA12F02AE4600D3CD59 /* Build MitmCat Go Engine */,
 				5FCEECD52F02AE4500D3CD59 /* Sources */,
 				5FCEECD62F02AE4500D3CD59 /* Frameworks */,
 				5FCEECD72F02AE4500D3CD59 /* Resources */,
@@ -624,6 +626,27 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -eu\n\nrewrite_symlinks_in_dir() {\n  frameworks_dir=\"$1\"\n  if [ ! -d \"$frameworks_dir\" ]; then\n    return 0\n  fi\n\n  find \"$frameworks_dir\" -maxdepth 1 -type d -name '*_PackageProduct.framework' | while IFS= read -r framework; do\n    binary_name=\"$(basename \"$framework\" .framework)\"\n    binary_path=\"$framework/$binary_name\"\n    if [ ! -L \"$binary_path\" ]; then\n      continue\n    fi\n\n    link_target=\"$(readlink \"$binary_path\")\"\n    case \"$link_target\" in\n      /*)\n        resolved_path=\"$link_target\"\n        ;;\n      *)\n        resolved_path=\"$(cd \"$(dirname \"$binary_path\")\" && cd \"$(dirname \"$link_target\")\" && pwd)/$(basename \"$link_target\")\"\n        ;;\n    esac\n\n    if [ ! -f \"$resolved_path\" ]; then\n      continue\n    fi\n\n    tmp_path=\"$framework/.${binary_name}.tmp\"\n    cp \"$resolved_path\" \"$tmp_path\"\n    chmod 755 \"$tmp_path\"\n    rm -f \"$binary_path\"\n    mv \"$tmp_path\" \"$binary_path\"\n  done\n}\n\nrewrite_symlinks_in_dir \"${BUILT_PRODUCTS_DIR}/PackageFrameworks\"\nrewrite_symlinks_in_dir \"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Frameworks\"\n";
+		};
+		5FCA0CA12F02AE4600D3CD59 /* Build MitmCat Go Engine */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/ThirdParty/MitmCatGo",
+			);
+			name = "Build MitmCat Go Engine";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/libmitmcat_go.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\n\n# Build the embedded MitmCat Go engine (ThirdParty/MitmCatGo, package main at\n# its root) as a c-archive for the TraceVPN extension. See Docs/no-ca-mode.md.\nGO_DIR=\"${SRCROOT}/ThirdParty/MitmCatGo\"\nOUT=\"${BUILT_PRODUCTS_DIR}/libmitmcat_go.a\"\n\nif [ ! -d \"${GO_DIR}\" ]; then\n  echo \"error: ${GO_DIR} not found. Run: git submodule update --init --recursive\" >&2\n  exit 1\nfi\n\n# GUI Xcode builds get a minimal PATH; look in the usual Go install locations.\nif ! command -v go >/dev/null 2>&1; then\n  for dir in /opt/homebrew/bin /usr/local/bin /usr/local/go/bin; do\n    if [ -x \"${dir}/go\" ]; then\n      PATH=\"${dir}:${PATH}\"\n      break\n    fi\n  done\nfi\nif ! command -v go >/dev/null 2>&1; then\n  echo \"error: go toolchain not found in PATH. Install Go and make sure 'go' is on PATH for Xcode.\" >&2\n  exit 1\nfi\n\ncase \" ${ARCHS} \" in\n  *\" x86_64 \"*)\n    echo \"error: x86_64 simulator is not supported by the MitmCat Go engine; build for arm64 (device or Apple Silicon simulator).\" >&2\n    exit 1\n    ;;\nesac\n\ncase \"${PLATFORM_NAME}\" in\n  iphoneos)\n    SDK=\"iphoneos\"\n    MIN_VERSION_FLAG=\"-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET}\"\n    ;;\n  iphonesimulator)\n    SDK=\"iphonesimulator\"\n    MIN_VERSION_FLAG=\"-mios-simulator-version-min=${IPHONEOS_DEPLOYMENT_TARGET}\"\n    ;;\n  *)\n    echo \"error: unsupported platform '${PLATFORM_NAME}' for the MitmCat Go engine.\" >&2\n    exit 1\n    ;;\nesac\n\nSDK_PATH=\"$(xcrun --sdk \"${SDK}\" --show-sdk-path)\"\nCLANG_PATH=\"$(xcrun --sdk \"${SDK}\" --find clang)\"\n\nmkdir -p \"${BUILT_PRODUCTS_DIR}\" \"${DERIVED_FILE_DIR}/go-build-cache\"\n\nexport GOOS=\"ios\"\nexport GOARCH=\"arm64\"\nexport CGO_ENABLED=\"1\"\nexport CC=\"${CLANG_PATH} -arch arm64 -isysroot ${SDK_PATH} ${MIN_VERSION_FLAG}\"\nexport CGO_CFLAGS=\"-arch arm64 -isysroot ${SDK_PATH} ${MIN_VERSION_FLAG}\"\nexport CGO_LDFLAGS=\"-arch arm64 -isysroot ${SDK_PATH} ${MIN_VERSION_FLAG}\"\nexport GOCACHE=\"${DERIVED_FILE_DIR}/go-build-cache\"\n\ncd \"${GO_DIR}\"\ngo build -trimpath -buildmode=c-archive -o \"${OUT}\" .\necho \"Built ${OUT} for ${PLATFORM_NAME} arm64\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -1100,6 +1123,7 @@
 				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = 5M6X766FSQ;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TraceVPN/Info.plist;
 				INFOPLIST_KEY_AppGroupIdentifier = "$(APP_GROUP_IDENTIFIER)";
@@ -1110,13 +1134,26 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)",
+				);
 				MARKETING_VERSION = 1.0.7;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lmitmcat_go",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-DTRACE_NO_CA_ENGINE",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.justin.trace.vpn;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "TraceVPN/TraceVPN-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1130,6 +1167,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = 5M6X766FSQ;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TraceVPN/Info.plist;
 				INFOPLIST_KEY_AppGroupIdentifier = "$(APP_GROUP_IDENTIFIER)";
@@ -1140,13 +1178,26 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)",
+				);
 				MARKETING_VERSION = 1.0.7;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lmitmcat_go",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-DTRACE_NO_CA_ENGINE",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.justin.trace.vpn;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "TraceVPN/TraceVPN-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
