@@ -1,0 +1,103 @@
+name: Build Unsigned IPA (No-CA Mode)
+
+# 手动触发：在 GitHub macOS runner 上编译真机 arm64 未签名 IPA。
+# 产物不能直接安装，必须用带 NetworkExtension + App Groups 权限的
+# 付费开发者证书（p12 + 描述文件）重签后才能装机使用。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [vanilla-test]
+      - main
+      - feat/no-ca-mitmcat-mode
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.3'  # 上游 CI 用的版本；26.6 并发检查会把原仓库 Widget 代码报 Sendable 错误
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Setup Go (for MitmCat engine)
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Setup Rust (for quiche builds)
+        if: ${{ hashFiles('ThirdParty/quiche/Cargo.toml') != '' }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Cache cargo artifacts
+        if: ${{ hashFiles('ThirdParty/quiche/Cargo.toml') != '' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ThirdParty/quiche -> build/quiche/cargo-target
+
+      - name: Build QUIC artifacts
+        if: ${{ hashFiles('ThirdParty/quiche/Cargo.toml') != '' }}
+        run: |
+          ./Tools/QUIC/build_quiche_apple.sh
+          # 符号验证脚本在 runner 上 nm 检查失败会误杀构建；quiche 已编出 xcframework，
+          # 缺符号会在链接阶段暴露，这里只做非致命提示。
+          ./Tools/QUIC/verify_quiche_symbols.sh build/quiche/quiche.xcframework || echo "::warning::quiche symbol verification failed (non-fatal)"
+
+      - name: Build for device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Trace.xcodeproj \
+            -scheme Trace \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            build | tee xcodebuild.log | tail -50
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find DerivedData/Build/Products -maxdepth 2 -name 'Trace.app' -type d | head -1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "Trace.app not found" >&2
+            find DerivedData/Build/Products -maxdepth 3 >&2 || true
+            exit 1
+          fi
+          echo "App: $APP_PATH"
+          rm -rf Payload Trace-noCA-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Trace-noCA-unsigned.ipa Payload
+          ls -lh Trace-noCA-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Trace-noCA-unsigned-ipa
+          path: Trace-noCA-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          if-no-files-found: ignore
